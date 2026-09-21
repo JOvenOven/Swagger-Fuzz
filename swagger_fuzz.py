@@ -8,6 +8,7 @@ y prueba cada endpoint con múltiples métodos HTTP.
 import sys
 import json
 import csv
+import re
 import random
 import string
 import time
@@ -799,6 +800,33 @@ def resolve_base_url(spec: dict, spec_url: str | None) -> str:
     return origin
 
 
+def apply_target_override(base_url: str, target: str) -> str:
+    """
+    Sustituye el esquema+host (netloc) de base_url por el indicado en
+    'target', conservando el path/basePath que ya traiga base_url — así el
+    mismo swagger (documentado contra un host) se puede disparar contra
+    otro(s) host(s) equivalentes (dev/stage/prod, otros balanceadores, etc.)
+    sin tener que editar el spec.
+
+    'target' acepta:
+      - solo host                => api.example.com
+      - host:puerto               => api.example.com:8443
+      - con esquema                => https://api.example.com
+      - con esquema, host y path  => https://host/otro-basePath
+    """
+    parsed_base = urllib.parse.urlparse(base_url)
+    t = target.strip()
+    if "://" not in t:
+        t = "//" + t
+    parsed_t = urllib.parse.urlparse(t)
+
+    scheme = parsed_t.scheme or parsed_base.scheme or "https"
+    netloc = parsed_t.netloc or parsed_base.netloc
+    path   = parsed_t.path if parsed_t.path not in ("", "/") else parsed_base.path
+
+    return f"{scheme}://{netloc}{path}".rstrip("/")
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Task counting / generation
 # ──────────────────────────────────────────────────────────────────────────────
@@ -925,8 +953,11 @@ def fuzz(spec: dict, cookie: str | None, extra_methods: bool, delay: float, toke
          threads: int = 10, spoof_ip: bool = False, spec_url: str | None = None,
          custom_headers: dict | None = None, timeout: float = 15.0,
          verify_tls: bool = False, output_path: str | None = None,
-         output_format: str = "jsonl", assume_yes: bool = False):
+         output_format: str = "jsonl", assume_yes: bool = False,
+         target_host: str | None = None):
     base_url       = resolve_base_url(spec, spec_url)
+    if target_host:
+        base_url = apply_target_override(base_url, target_host)
     paths          = spec.get("paths", {})
     components     = build_schema_map(spec)
     custom_headers = custom_headers or {}
@@ -1140,6 +1171,21 @@ def main():
             "Rangos:  10/8  100.64/10  127/8  172.16/12  192.0.0/24  198.18/15"
         ),
     )
+    parser.add_argument("--target", "-T",
+        dest="targets", action="append", default=None,
+        metavar="HOST",
+        help=(
+            "Host(s) alternativo(s) contra los que probar el mismo swagger, en\n"
+            "vez del host que declara el spec (útil cuando el mismo API vive en\n"
+            "varios ambientes/dominios: dev, stage, prod, otro balanceador, etc.).\n"
+            "Repetible: se corre el fuzzing completo una vez por cada --target.\n"
+            "Acepta solo host ('api.example.com'), host:puerto, o URL completa\n"
+            "con esquema/basePath ('https://host/otro-basePath'). Si no se indica\n"
+            "esquema, se usa el mismo que el spec original; si no se indica path,\n"
+            "se conserva el basePath del spec.\n"
+            "Ej: -T api.example.com -T api-stage.example.com"
+        ),
+    )
     parser.add_argument("--local-spec", "-l",
         default=None,
         help="Ruta a un archivo JSON local con el spec (omite el fetch remoto).\n"
@@ -1231,26 +1277,44 @@ def main():
             print(f"\n  {C_ERR}ERROR al obtener el spec: {e}{RESET}\n")
             sys.exit(1)
 
-    fuzz(
-        spec           = spec,
-        cookie         = args.cookie,
-        extra_methods  = args.all_methods,
-        delay          = args.delay,
-        token          = args.token,
-        filter_code    = args.filter_code,
-        filter_size    = args.filter_size,
-        match_code     = args.match_code,
-        match_size     = args.match_size,
-        threads        = args.threads,
-        spoof_ip       = args.spoof_ip,
-        spec_url       = args.spec_url,
-        custom_headers = custom_headers,
-        timeout        = args.timeout,
-        verify_tls     = args.verify_tls,
-        output_path    = args.output,
-        output_format  = args.format,
-        assume_yes     = args.yes,
-    )
+    targets = args.targets or [None]
+
+    for i, target in enumerate(targets):
+        if target:
+            print(f"\n{C_BANNER}{BOLD}{'='*80}")
+            print(f"  TARGET: {target}")
+            print(f"{'='*80}{RESET}")
+
+        output_path = args.output
+        if output_path and target and len(targets) > 1:
+            safe_target = re.sub(r"[^A-Za-z0-9.-]+", "_", target)
+            if "." in output_path:
+                base, ext = output_path.rsplit(".", 1)
+                output_path = f"{base}.{safe_target}.{ext}"
+            else:
+                output_path = f"{output_path}.{safe_target}"
+
+        fuzz(
+            spec           = spec,
+            cookie         = args.cookie,
+            extra_methods  = args.all_methods,
+            delay          = args.delay,
+            token          = args.token,
+            filter_code    = args.filter_code,
+            filter_size    = args.filter_size,
+            match_code     = args.match_code,
+            match_size     = args.match_size,
+            threads        = args.threads,
+            spoof_ip       = args.spoof_ip,
+            spec_url       = args.spec_url,
+            custom_headers = custom_headers,
+            timeout        = args.timeout,
+            verify_tls     = args.verify_tls,
+            output_path    = output_path,
+            output_format  = args.format,
+            assume_yes     = args.yes,
+            target_host    = target,
+        )
 
 
 if __name__ == "__main__":

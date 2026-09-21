@@ -43,6 +43,37 @@ python swagger_fuzz.py https://tu-api/v3/api-docs -o resultados.csv --format csv
 
 Solo se guardan las respuestas que pasan los filtros activos (las mismas que se ven en pantalla).
 
+## Probar el mismo swagger contra otro(s) host(s)
+
+Si el spec se descarga/lee de un host (p. ej. un ambiente de pruebas) pero
+quieres disparar las peticiones contra otro(s) host(s) equivalentes (dev,
+stage, prod, otro balanceador, etc.), usa `--target`/`-T` (repetible). El
+spec se obtiene igual que siempre, pero solo se usa para conocer los paths
+y schemas; el host+esquema de cada request se reemplaza por el/los que
+indiques, conservando el basePath del spec.
+
+```bash
+python swagger_fuzz.py https://api-test.example.com/swagger/v1/swagger.json \
+  -T api.example.com \
+  -T api-stage.example.com \
+  -T api-preprod.example.com
+```
+
+Esto corre el fuzzing completo una vez por cada `-T`, en secuencia. Cada
+`--target` acepta:
+
+- Solo host: `api.example.com` (se usa el mismo esquema que el spec original)
+- Host con puerto: `api.example.com:8443`
+- URL completa: `https://host/otro-basePath` (si incluye path, reemplaza el basePath del spec)
+
+Si además usas `--output`, cada target escribe a su propio archivo
+(`resultados.<host>.jsonl`) para no mezclar resultados.
+
+> Nota: `spec_url` debe apuntar al **JSON** del spec (ej. `/swagger/v1/swagger.json`
+> o `/v3/api-docs`), no a la página HTML de Swagger UI (`/swagger/index.html`).
+> Si no sabes la ruta exacta, ábrela en el navegador: Swagger UI la pide via
+> fetch/XHR y aparece en la pestaña Network, normalmente como `/swagger/v1/swagger.json`.
+
 ## Filtros utiles
 
 - Mostrar solo exitosas: `--mc 2xx`
